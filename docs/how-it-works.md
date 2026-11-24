@@ -58,14 +58,14 @@ We built on this repository's existing HTTP and WebSocket code instead of replac
 
 ## Follow one message
 
-Suppose you enter **Ada** as your name and type **Hello**.
+Suppose you enter **test** as your name and type **Hello**.
 
-1. The page turns the two pieces into one small text payload: `Ada\nHello`. The newline separates the name from the message.
+1. The page turns the two pieces into one small text payload: `test\nHello`. The newline separates the name from the message.
 2. The browser sends that text in a WebSocket **frame**. A frame is the protocol's envelope around a piece of data. Browsers mask frames they send, as required by WebSocket.
-3. Zig receives bytes on Ada's socket. It may receive only part of a frame at first, so it keeps those bytes in Ada's input buffer until the frame is complete.
+3. Zig receives bytes on test's socket. It may receive only part of a frame at first, so it keeps those bytes in test's input buffer until the frame is complete.
 4. [websocket.zig](../src/websocket.zig) checks the frame's length, mask, and other protocol fields, then unmasks the text. [server.zig](../src/server.zig) puts fragments together if the message arrived in more than one frame.
 5. The server checks that the complete payload is valid UTF-8, has a nonempty name and message, and fits the room's size limits.
-6. The server sends `Ada\nHello` to every connected WebSocket client, including Ada. Server frames are unmasked, as the protocol requires.
+6. The server sends `test\nHello` to every connected WebSocket client, including test. Server frames are unmasked, as the protocol requires.
 7. Each browser splits the text at the first newline and adds a message bubble. The sender sees the message only after the server has relayed it, so the displayed conversation follows what the room actually received.
 
 The browser inserts the name and text with `textContent`. This displays them as text even if somebody sends characters that look like HTML. The timestamp beside a bubble is created by the receiving browser when the message arrives; the server does not send timestamps.
