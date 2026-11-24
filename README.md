@@ -1,3 +1,5 @@
+Josh Mansfield & Ethan Clay
+
 # Zig WebSocket Chat
 
 A local browser chat app with a Zig HTTP and WebSocket server. Open the page in two browser tabs and messages are relayed to everyone in the room. The server, HTTP parser, socket helpers, and WebSocket framing are written in Zig; the page uses plain HTML, CSS, and JavaScript.
