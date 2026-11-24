@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d0b13">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230d0b13'/%3E%3Cpath d='M15 20h34v21H27L17 50v-9h-2z' fill='%23c9a8f7'/%3E%3C/svg%3E">
+  <title>Zig WebSocket Chat</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <main class="main">
+      <header class="topbar">
+        <label class="profile" for="name"><span>Your name</span><input id="name" type="text" maxlength="24" autocomplete="nickname" value="Guest" aria-label="Your name"></label>
+        <div class="top-actions">
+          <div id="status" class="status" role="status"><span class="status-dot"></span><span id="status-text">Connecting</span></div>
+          <button id="copy" class="copy-button" type="button">Copy link</button>
+        </div>
+      </header>
+      <section id="conversation" class="conversation" aria-label="Messages">
+        <div id="intro" class="intro"><strong>Start the conversation.</strong><p>Open another tab on this computer to join the room. Messages appear live and are never stored.</p></div>
+        <ol id="messages" class="messages" aria-live="polite" aria-relevant="additions"></ol>
+      </section>
+      <footer class="composer-wrap">
+        <form id="form" class="composer"><textarea id="message" rows="1" maxlength="4000" placeholder="Write a message…" aria-label="Message" disabled></textarea><button id="send" class="send-button" type="submit" aria-label="Send message" disabled>↑</button></form>
+        <p class="composer-hint">Enter to send · Shift + Enter for a new line</p>
+      </footer>
+    </main>
+  </div>
+  <script>
+    const nameInput = document.querySelector('#name');
+    const messageInput = document.querySelector('#message');
+    const sendButton = document.querySelector('#send');
+    const form = document.querySelector('#form');
+    const messages = document.querySelector('#messages');
+    const intro = document.querySelector('#intro');
+    const conversation = document.querySelector('#conversation');
+    const status = document.querySelector('#status');
+    const statusText = document.querySelector('#status-text');
+    const copyButton = document.querySelector('#copy');
+    const encoder = new TextEncoder();
+    let connection;
+
+    try { nameInput.value = localStorage.getItem('zig-websocket-chat-name') || 'Guest'; } catch (_) {}
+
+    function setStatus(state, label) {
+      status.className = 'status ' + state;
+      statusText.textContent = label;
+      const connected = state === 'connected';
+      messageInput.disabled = !connected;
+      sendButton.disabled = !connected;
+    }
+
+    function displayMessage(name, text) {
+      const item = document.createElement('li');
+      item.className = 'message' + (name === nameInput.value.trim() ? ' mine' : '');
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar';
+      avatar.textContent = name.slice(0, 1);
+      const body = document.createElement('div');
+      body.className = 'message-body';
+      const meta = document.createElement('div');
+      meta.className = 'message-meta';
+      const author = document.createElement('span');
+      author.className = 'message-name';
+      author.textContent = name;
+      const time = document.createElement('time');
+      time.className = 'message-time';
+      const now = new Date();
+      time.dateTime = now.toISOString();
+      time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = text;
+      meta.append(author, time);
+      body.append(meta, bubble);
+      item.append(avatar, body);
+      messages.append(item);
+      intro.hidden = true;
+      conversation.scrollTop = conversation.scrollHeight;
+    }
+
+    function connect() {
+      setStatus('connecting', 'Connecting');
+      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(scheme + '//' + location.host + '/ws');
+      connection = socket;
+      socket.addEventListener('open', () => {
+        if (connection !== socket) return;
+        setStatus('connected', 'Connected');
+        messageInput.focus();
+      });
+      socket.addEventListener('message', event => {
+        if (typeof event.data !== 'string') return;
+        const split = event.data.indexOf('\n');
+        if (split < 1) return;
+        displayMessage(event.data.slice(0, split), event.data.slice(split + 1));
+      });
+      socket.addEventListener('close', () => {
+        if (connection !== socket) return;
+        setStatus('offline', 'Reconnecting');
+        setTimeout(connect, 1500);
+      });
+    }
+
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!connection || connection.readyState !== WebSocket.OPEN) return;
+      const name = nameInput.value.trim().replace(/\s+/g, ' ') || 'Guest';
+      const text = messageInput.value.trim();
+      if (!text) return;
+      const payload = name + '\n' + text;
+      if (encoder.encode(name).length > 48 || encoder.encode(payload).length > 4096) {
+        messageInput.setCustomValidity('Message is too long for this room.');
+        messageInput.reportValidity();
+        return;
+      }
+      messageInput.setCustomValidity('');
+      nameInput.value = name;
+      try { localStorage.setItem('zig-websocket-chat-name', name); } catch (_) {}
+      connection.send(payload);
+      messageInput.value = '';
+      messageInput.focus();
+    });
+    messageInput.addEventListener('input', () => messageInput.setCustomValidity(''));
+    messageInput.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    nameInput.addEventListener('change', () => {
+      const name = nameInput.value.trim().replace(/\s+/g, ' ') || 'Guest';
+      nameInput.value = name;
+      try { localStorage.setItem('zig-websocket-chat-name', name); } catch (_) {}
+    });
+    copyButton.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(location.href);
+        copyButton.textContent = 'Copied';
+      } catch (_) {
+        copyButton.textContent = 'Copy failed';
+      }
+      setTimeout(() => { copyButton.textContent = 'Copy link'; }, 1800);
+    });
+    connect();
+  </script>
+</body>
+</html>
