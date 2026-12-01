@@ -18,16 +18,19 @@ const Client = struct {
     fragmented: bool = false,
 };
 
+/// Release a client socket and mark its slot as available.
 fn disconnect(client: *Client) void {
     if (client.fd >= 0) socket.closeSocket(client.fd);
     client.fd = -1;
 }
 
+/// Send a WebSocket close status and release the client slot.
 fn closeWith(client: *Client, io: std.Io, code: u16) void {
     ws.sendClose(client.fd, io, code, false);
     disconnect(client);
 }
 
+/// Send a complete HTTP response for a request that will then be closed.
 fn respond(fd: socket.fd_t, status: []const u8, content_type: []const u8, body: []const u8) !void {
     var header_buffer: [512]u8 = undefined;
     const headers = try std.fmt.bufPrint(&header_buffer, "HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", .{ status, content_type, body.len });
@@ -35,6 +38,7 @@ fn respond(fd: socket.fd_t, status: []const u8, content_type: []const u8, body: 
     try socket.writeAll(fd, body);
 }
 
+/// Allow absent origins and origins from this server's local browser page.
 fn allowedOrigin(headers: []const u8, port: u16) bool {
     const origin = http.headerValue(headers, "Origin") orelse return true;
     var first_buffer: [64]u8 = undefined;
@@ -44,7 +48,8 @@ fn allowedOrigin(headers: []const u8, port: u16) bool {
     return std.mem.eql(u8, origin, first) or std.mem.eql(u8, origin, second);
 }
 
-// Return false after a complete HTTP response; upgraded connections stay in the poll loop.
+/// Route a buffered HTTP request, optionally upgrading it to WebSocket.
+/// Return false after a complete response; upgraded connections stay in the poll loop.
 fn processHttp(client: *Client, port: u16) !bool {
     const end = std.mem.indexOf(u8, client.buffer[0..client.used], "\r\n\r\n") orelse {
         if (client.used == client.buffer.len) {
@@ -91,6 +96,7 @@ fn processHttp(client: *Client, port: u16) !bool {
     return true;
 }
 
+/// Validate UTF-8 and the room's `name\nmessage` payload limits.
 fn validMessage(message: []const u8) bool {
     if (!std.unicode.utf8ValidateSlice(message)) return false;
     const separator = std.mem.indexOfScalar(u8, message, '\n') orelse return false;
@@ -103,6 +109,8 @@ fn validMessage(message: []const u8) bool {
     return true;
 }
 
+/// Relay a chat payload to every upgraded client, including its sender.
+/// Clients whose writes fail are disconnected.
 fn broadcast(clients: *[max_clients]Client, io: std.Io, message: []const u8) void {
     for (clients) |*client| {
         if (client.fd < 0 or !client.upgraded) continue;
@@ -110,6 +118,8 @@ fn broadcast(clients: *[max_clients]Client, io: std.Io, message: []const u8) voi
     }
 }
 
+/// Consume complete buffered frames, assemble text, and handle control frames.
+/// Incomplete frames remain in the client's buffer for a later read.
 fn processFrames(clients: *[max_clients]Client, index: usize, io: std.Io) void {
     const client = &clients[index];
     while (client.used > 0) {
@@ -171,6 +181,7 @@ fn processFrames(clients: *[max_clients]Client, index: usize, io: std.Io) void {
     }
 }
 
+/// Run the loopback HTTP and WebSocket room for up to `max_clients` peers.
 pub fn serve(port: u16, io: std.Io) !void {
     const listener = try socket.listen(port);
     defer socket.closeSocket(listener);

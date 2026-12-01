@@ -1,5 +1,6 @@
 const std = @import("std");
 
+/// Configure the executable, named modules, and run and test build steps.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});

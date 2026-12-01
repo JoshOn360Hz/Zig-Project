@@ -4,10 +4,13 @@ const socket = @import("socket");
 const ws = @import("websocket");
 const server = @import("server");
 
+/// Print the supported commands and the default connection settings.
 fn usage() void {
     socket.print("Usage: zig-ws serve [port] | connect [port]\nDefault port: 9001. Type a line and press Enter to send; /quit closes the chat.\n");
 }
 
+/// Read an HTTP response header block into `buffer`, stopping at its terminator.
+/// The returned slice borrows from `buffer`.
 fn readHeaders(fd: socket.fd_t, buffer: []u8) ![]const u8 {
     var len: usize = 0;
     while (len < buffer.len) {
@@ -20,6 +23,7 @@ fn readHeaders(fd: socket.fd_t, buffer: []u8) ![]const u8 {
     return error.HeadersTooLarge;
 }
 
+/// Upgrade a loopback TCP connection to WebSocket and start the terminal chat.
 fn connect(port: u16, io: std.Io) !void {
     const fd = try socket.connect(port);
     defer socket.closeSocket(fd);
@@ -39,10 +43,12 @@ fn connect(port: u16, io: std.Io) !void {
     const upgrade = http.headerValue(response, "Upgrade") orelse return error.BadHandshake;
     if (!std.ascii.eqlIgnoreCase(upgrade, "websocket")) return error.BadHandshake;
     socket.print("Connected. Type messages; /quit exits.\n");
-    try chat(fd, io, true);
+    try chat(fd, io);
 }
 
-fn chat(fd: socket.fd_t, io: std.Io, client: bool) !void {
+/// Exchange terminal input and WebSocket messages until either side closes.
+/// Outgoing frames are masked because this process is always the client.
+fn chat(fd: socket.fd_t, io: std.Io) !void {
     var line: [4000]u8 = undefined;
     var line_len: usize = 0;
     var frame_buffer: [ws.max_message_bytes]u8 = undefined;
@@ -59,20 +65,20 @@ fn chat(fd: socket.fd_t, io: std.Io, client: bool) !void {
         try socket.poll(fds[0..(if (stdin_open) @as(usize, 2) else 1)]);
 
         if ((fds[0].revents & socket.poll_in) != 0) {
-            const frame = ws.readFrame(fd, !client, &frame_buffer) catch |err| {
-                if (err == error.ProtocolError) ws.sendClose(fd, io, 1002, client);
-                if (err == error.MessageTooLarge) ws.sendClose(fd, io, 1009, client);
+            const frame = ws.readFrame(fd, false, &frame_buffer) catch |err| {
+                if (err == error.ProtocolError) ws.sendClose(fd, io, 1002, true);
+                if (err == error.MessageTooLarge) ws.sendClose(fd, io, 1009, true);
                 if (err == error.EndOfStream) socket.print("Peer disconnected.\n");
                 return err;
             };
             switch (frame.opcode) {
                 0, 1 => {
                     if ((frame.opcode == 0 and !fragmented) or (frame.opcode == 1 and fragmented)) {
-                        ws.sendClose(fd, io, 1002, client);
+                        ws.sendClose(fd, io, 1002, true);
                         return error.ProtocolError;
                     }
                     if (message_len + frame.payload.len > message.len) {
-                        ws.sendClose(fd, io, 1009, client);
+                        ws.sendClose(fd, io, 1009, true);
                         return error.MessageTooLarge;
                     }
                     @memcpy(message[message_len..][0..frame.payload.len], frame.payload);
@@ -80,7 +86,7 @@ fn chat(fd: socket.fd_t, io: std.Io, client: bool) !void {
                     fragmented = !frame.fin;
                     if (frame.fin) {
                         if (!std.unicode.utf8ValidateSlice(message[0..message_len])) {
-                            ws.sendClose(fd, io, 1007, client);
+                            ws.sendClose(fd, io, 1007, true);
                             return error.InvalidUtf8;
                         }
                         const received = message[0..message_len];
@@ -94,22 +100,22 @@ fn chat(fd: socket.fd_t, io: std.Io, client: bool) !void {
                     }
                 },
                 2 => {
-                    ws.sendClose(fd, io, 1003, client);
+                    ws.sendClose(fd, io, 1003, true);
                     return error.UnsupportedBinary;
                 },
                 8 => {
                     if (frame.payload.len == 1) {
-                        ws.sendClose(fd, io, 1002, client);
+                        ws.sendClose(fd, io, 1002, true);
                         return error.ProtocolError;
                     }
-                    ws.sendFrame(fd, io, 8, frame.payload, client) catch {};
+                    ws.sendFrame(fd, io, 8, frame.payload, true) catch {};
                     socket.print("Peer closed the connection.\n");
                     return;
                 },
-                9 => try ws.sendFrame(fd, io, 10, frame.payload, client),
+                9 => try ws.sendFrame(fd, io, 10, frame.payload, true),
                 10 => {},
                 else => {
-                    ws.sendClose(fd, io, 1002, client);
+                    ws.sendClose(fd, io, 1002, true);
                     return error.ProtocolError;
                 },
             }
@@ -129,12 +135,12 @@ fn chat(fd: socket.fd_t, io: std.Io, client: bool) !void {
                 if (byte == '\n') {
                     const text = std.mem.trimEnd(u8, line[0..line_len], "\r");
                     if (std.mem.eql(u8, text, "/quit")) {
-                        ws.sendClose(fd, io, 1000, client);
+                        ws.sendClose(fd, io, 1000, true);
                         return;
                     }
                     var payload_buffer: [4096]u8 = undefined;
                     const payload = try std.fmt.bufPrint(&payload_buffer, "Terminal\n{s}", .{text});
-                    try ws.sendFrame(fd, io, 1, payload, client);
+                    try ws.sendFrame(fd, io, 1, payload, true);
                     line_len = 0;
                 } else {
                     if (line_len == line.len) {
@@ -152,6 +158,7 @@ fn chat(fd: socket.fd_t, io: std.Io, client: bool) !void {
     }
 }
 
+/// Dispatch `serve` or `connect` with an optional port from CLI arguments.
 pub fn main(init: std.process.Init) !void {
     var args = std.process.Args.Iterator.init(init.minimal.args);
     _ = args.skip();

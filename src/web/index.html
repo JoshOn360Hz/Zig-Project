@@ -44,6 +44,7 @@
 
     try { nameInput.value = localStorage.getItem('zig-websocket-chat-name') || 'Guest'; } catch (_) {}
 
+    /** Update connection status and enable composing only while connected. */
     function setStatus(state, label) {
       status.className = 'status ' + state;
       statusText.textContent = label;
@@ -52,6 +53,7 @@
       sendButton.disabled = !connected;
     }
 
+    /** Add a received chat message to the conversation and scroll it into view. */
     function displayMessage(name, text) {
       const item = document.createElement('li');
       item.className = 'message' + (name === nameInput.value.trim() ? ' mine' : '');
@@ -81,22 +83,26 @@
       conversation.scrollTop = conversation.scrollHeight;
     }
 
+    /** Open the room socket and reconnect after a dropped connection. */
     function connect() {
       setStatus('connecting', 'Connecting');
       const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(scheme + '//' + location.host + '/ws');
       connection = socket;
+      /** Enable composing once this socket has opened. */
       socket.addEventListener('open', () => {
         if (connection !== socket) return;
         setStatus('connected', 'Connected');
         messageInput.focus();
       });
+      /** Decode a room payload and display a received message. */
       socket.addEventListener('message', event => {
         if (typeof event.data !== 'string') return;
         const split = event.data.indexOf('\n');
         if (split < 1) return;
         displayMessage(event.data.slice(0, split), event.data.slice(split + 1));
       });
+      /** Show the offline state and schedule a reconnect for the current socket. */
       socket.addEventListener('close', () => {
         if (connection !== socket) return;
         setStatus('offline', 'Reconnecting');
@@ -104,6 +110,7 @@
       });
     }
 
+    /** Validate and send a composed room payload from the browser. */
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (!connection || connection.readyState !== WebSocket.OPEN) return;
@@ -123,18 +130,22 @@
       messageInput.value = '';
       messageInput.focus();
     });
+    /** Clear a previous size error when the message changes. */
     messageInput.addEventListener('input', () => messageInput.setCustomValidity(''));
+    /** Submit on Enter while preserving Shift + Enter for a new line. */
     messageInput.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         form.requestSubmit();
       }
     });
+    /** Normalize and remember the display name after editing. */
     nameInput.addEventListener('change', () => {
       const name = nameInput.value.trim().replace(/\s+/g, ' ') || 'Guest';
       nameInput.value = name;
       try { localStorage.setItem('zig-websocket-chat-name', name); } catch (_) {}
     });
+    /** Copy the room URL and briefly report the clipboard result. */
     copyButton.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(location.href);
@@ -142,6 +153,7 @@
       } catch (_) {
         copyButton.textContent = 'Copy failed';
       }
+      /** Restore the copy button label after the result has been visible. */
       setTimeout(() => { copyButton.textContent = 'Copy link'; }, 1800);
     });
     connect();

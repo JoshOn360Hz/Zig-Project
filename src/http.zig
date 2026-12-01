@@ -9,6 +9,8 @@ pub const Request = struct {
     upgrade: bool,
 };
 
+/// Find a case-insensitive HTTP header name and return its trimmed value.
+/// The returned slice borrows from `headers`.
 pub fn headerValue(headers: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitSequence(u8, headers, "\r\n");
     _ = lines.next();
@@ -22,6 +24,7 @@ pub fn headerValue(headers: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Check for a case-insensitive token in a comma-separated HTTP header value.
 fn hasToken(value: []const u8, token: []const u8) bool {
     var parts = std.mem.splitScalar(u8, value, ',');
     while (parts.next()) |part| {
@@ -30,6 +33,8 @@ fn hasToken(value: []const u8, token: []const u8) bool {
     return false;
 }
 
+/// Parse a GET request and validate any WebSocket upgrade fields.
+/// `path` and `key` in the result borrow from `headers`.
 pub fn parseRequest(headers: []const u8) !Request {
     const end = std.mem.indexOf(u8, headers, "\r\n") orelse return error.BadRequest;
     const line = headers[0..end];
@@ -53,6 +58,7 @@ pub fn parseRequest(headers: []const u8) !Request {
     return .{ .path = path, .key = if (upgrade) key else null, .upgrade = upgrade };
 }
 
+/// Compute the base64 WebSocket accept value from a client's handshake key.
 pub fn acceptKey(key: []const u8) [28]u8 {
     var sha = std.crypto.hash.Sha1.init(.{});
     sha.update(key);

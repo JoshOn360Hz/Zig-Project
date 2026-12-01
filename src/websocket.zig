@@ -14,7 +14,8 @@ pub const ParsedFrame = struct {
     consumed: usize,
 };
 
-// Parse one frame from a connection's receive buffer. Return null until all bytes arrive.
+/// Parse one frame from buffered bytes, returning null until it is complete.
+/// The payload borrows from `bytes` and is unmasked in place when needed.
 pub fn parseFrame(bytes: []u8, expect_mask: bool, max_payload: usize) !?ParsedFrame {
     if (bytes.len < 2) return null;
     if ((bytes[0] & 0x70) != 0) return error.ProtocolError;
@@ -56,6 +57,8 @@ pub fn parseFrame(bytes: []u8, expect_mask: bool, max_payload: usize) !?ParsedFr
     };
 }
 
+/// Read one complete frame from a socket into `buffer` for the terminal client.
+/// The payload borrows from `buffer`; this call can block for the rest of a frame.
 pub fn readFrame(fd: socket.fd_t, expect_mask: bool, buffer: []u8) !Frame {
     var header: [2]u8 = undefined;
     try socket.readExact(fd, &header);
@@ -92,6 +95,7 @@ pub fn readFrame(fd: socket.fd_t, expect_mask: bool, buffer: []u8) !Frame {
     return .{ .fin = fin, .opcode = opcode, .payload = payload };
 }
 
+/// Send a final WebSocket frame, applying a random mask for client frames.
 pub fn sendFrame(fd: socket.fd_t, io: std.Io, opcode: u8, payload: []const u8, masked: bool) !void {
     var header: [14]u8 = undefined;
     header[0] = 0x80 | opcode;
@@ -128,6 +132,7 @@ pub fn sendFrame(fd: socket.fd_t, io: std.Io, opcode: u8, payload: []const u8, m
     }
 }
 
+/// Best-effort send a close frame with the supplied WebSocket status code.
 pub fn sendClose(fd: socket.fd_t, io: std.Io, code: u16, masked: bool) void {
     const payload = [2]u8{ @intCast(code >> 8), @intCast(code & 0xff) };
     sendFrame(fd, io, 8, &payload, masked) catch {};

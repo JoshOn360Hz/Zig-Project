@@ -1,13 +1,16 @@
 const std = @import("std");
 const c = std.c;
 
+/// Bind libc's socket call for opening the listener and terminal connection.
 extern "c" fn socket(domain: c_int, kind: c_int, protocol: c_int) c_int;
+/// Close a file descriptor through libc.
 extern "c" fn close(fd: c_int) c_int;
 
 pub const fd_t = c_int;
 pub const PollFd = c.pollfd;
 pub const poll_in = c.POLL.IN;
 
+/// Build a loopback IPv4 address with the port in network byte order.
 fn address(port: u16) c.sockaddr.in {
     return .{
         .port = std.mem.nativeToBig(u16, port),
@@ -15,6 +18,7 @@ fn address(port: u16) c.sockaddr.in {
     };
 }
 
+/// Prevent socket writes from raising SIGPIPE on platforms that support the option.
 fn noSigpipe(fd: fd_t) void {
     if (@hasDecl(c.SO, "NOSIGPIPE")) {
         const enabled: c_int = 1;
@@ -22,6 +26,7 @@ fn noSigpipe(fd: fd_t) void {
     }
 }
 
+/// Bind a TCP listener to 127.0.0.1 and start accepting connections.
 pub fn listen(port: u16) !fd_t {
     const fd = socket(c.AF.INET, c.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
@@ -35,6 +40,7 @@ pub fn listen(port: u16) !fd_t {
     return fd;
 }
 
+/// Accept one peer and configure it for safe socket writes.
 pub fn accept(fd: fd_t) !fd_t {
     const peer = c.accept(fd, null, null);
     if (peer < 0) return error.AcceptFailed;
@@ -42,6 +48,7 @@ pub fn accept(fd: fd_t) !fd_t {
     return peer;
 }
 
+/// Open a TCP connection to the loopback listener at `port`.
 pub fn connect(port: u16) !fd_t {
     const fd = socket(c.AF.INET, c.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
@@ -52,16 +59,19 @@ pub fn connect(port: u16) !fd_t {
     return fd;
 }
 
+/// Close a socket descriptor, ignoring close errors during cleanup.
 pub fn closeSocket(fd: fd_t) void {
     _ = close(fd);
 }
 
+/// Receive currently available bytes; zero means the peer closed the socket.
 pub fn read(fd: fd_t, buffer: []u8) !usize {
     const count = c.recv(fd, buffer.ptr, buffer.len, 0);
     if (count < 0) return error.ReadFailed;
     return @intCast(count);
 }
 
+/// Fill `buffer` from the socket or fail if the peer closes early.
 pub fn readExact(fd: fd_t, buffer: []u8) !void {
     var offset: usize = 0;
     while (offset < buffer.len) {
@@ -71,6 +81,7 @@ pub fn readExact(fd: fd_t, buffer: []u8) !void {
     }
 }
 
+/// Send every byte, retrying short writes and suppressing SIGPIPE where supported.
 pub fn writeAll(fd: fd_t, bytes: []const u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
@@ -81,16 +92,19 @@ pub fn writeAll(fd: fd_t, bytes: []const u8) !void {
     }
 }
 
+/// Block until at least one descriptor has an event, updating each `revents`.
 pub fn poll(fds: []PollFd) !void {
     if (c.poll(fds.ptr, @intCast(fds.len), -1) < 0) return error.PollFailed;
 }
 
+/// Read available bytes from standard input for the terminal client.
 pub fn readStdin(buffer: []u8) !usize {
     const count = c.read(0, buffer.ptr, buffer.len);
     if (count < 0) return error.ReadFailed;
     return @intCast(count);
 }
 
+/// Write bytes to standard output, stopping on a write failure.
 pub fn print(bytes: []const u8) void {
     var offset: usize = 0;
     while (offset < bytes.len) {
