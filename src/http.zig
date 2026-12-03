@@ -6,7 +6,6 @@ const magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 pub const Request = struct {
     path: []const u8,
     key: ?[]const u8,
-    upgrade: bool,
 };
 
 /// Find a case-insensitive HTTP header name and return its trimmed value.
@@ -49,13 +48,16 @@ pub fn parseRequest(headers: []const u8) !Request {
     const connection = if (headerValue(headers, "Connection")) |v| hasToken(v, "Upgrade") else false;
     const version = headerValue(headers, "Sec-WebSocket-Version") orelse "";
     const key = headerValue(headers, "Sec-WebSocket-Key");
-    if (upgrade or connection or key != null) {
-        if (!upgrade or !connection or !std.mem.eql(u8, version, "13") or key == null) return error.BadUpgrade;
-        var decoded: [16]u8 = undefined;
-        if ((std.base64.standard.Decoder.calcSizeForSlice(key.?) catch return error.BadUpgrade) != 16) return error.BadUpgrade;
-        std.base64.standard.Decoder.decode(&decoded, key.?) catch return error.BadUpgrade;
-    }
-    return .{ .path = path, .key = if (upgrade) key else null, .upgrade = upgrade };
+    if (!upgrade and !connection and key == null) return .{ .path = path, .key = null };
+    const upgrade_key = key orelse return error.BadUpgrade;
+    if (!upgrade or !connection or !std.mem.eql(u8, version, "13")) return error.BadUpgrade;
+
+    const decoder = std.base64.standard.Decoder;
+    var decoded: [16]u8 = undefined;
+    const size = decoder.calcSizeForSlice(upgrade_key) catch return error.BadUpgrade;
+    if (size != decoded.len) return error.BadUpgrade;
+    decoder.decode(&decoded, upgrade_key) catch return error.BadUpgrade;
+    return .{ .path = path, .key = upgrade_key };
 }
 
 /// Compute the base64 WebSocket accept value from a client's handshake key.
@@ -78,6 +80,6 @@ test "RFC 6455 handshake example" {
 test "parse upgrade request with mixed-case token headers" {
     const request = try parseRequest("GET /ws HTTP/1.1\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
     try std.testing.expectEqualStrings("/ws", request.path);
-    try std.testing.expect(request.upgrade);
+    try std.testing.expectEqualStrings("dGhlIHNhbXBsZSBub25jZQ==", request.key.?);
     try std.testing.expectError(error.BadUpgrade, parseRequest("GET /ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 12\r\n\r\n"));
 }

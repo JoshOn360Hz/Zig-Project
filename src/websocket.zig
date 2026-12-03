@@ -3,9 +3,19 @@ const socket = @import("socket");
 
 pub const max_message_bytes = 65536;
 
+pub const Opcode = enum(u4) {
+    continuation = 0,
+    text = 1,
+    binary = 2,
+    close = 8,
+    ping = 9,
+    pong = 10,
+    _,
+};
+
 pub const Frame = struct {
     fin: bool,
-    opcode: u8,
+    opcode: Opcode,
     payload: []u8,
 };
 
@@ -14,103 +24,123 @@ pub const ParsedFrame = struct {
     consumed: usize,
 };
 
-/// Parse one frame from buffered bytes, returning null until it is complete.
-/// The payload borrows from `bytes` and is unmasked in place when needed.
-pub fn parseFrame(bytes: []u8, expect_mask: bool, max_payload: usize) !?ParsedFrame {
-    if (bytes.len < 2) return null;
-    if ((bytes[0] & 0x70) != 0) return error.ProtocolError;
-    const fin = (bytes[0] & 0x80) != 0;
-    const opcode = bytes[0] & 0x0f;
-    const masked = (bytes[1] & 0x80) != 0;
-    if (masked != expect_mask) return error.ProtocolError;
+pub const TextMessage = struct {
+    used: usize = 0,
+    fragmented: bool = false,
 
-    var header_len: usize = 2;
-    var length: u64 = bytes[1] & 0x7f;
-    if (length == 126) {
-        if (bytes.len < 4) return null;
-        length = (@as(u64, bytes[2]) << 8) | bytes[3];
-        if (length < 126) return error.ProtocolError;
-        header_len = 4;
-    } else if (length == 127) {
-        if (bytes.len < 10) return null;
-        if ((bytes[2] & 0x80) != 0) return error.ProtocolError;
-        length = 0;
-        for (bytes[2..10]) |byte| length = (length << 8) | byte;
-        if (length < 65536) return error.ProtocolError;
-        header_len = 10;
-    }
-    if (opcode >= 8 and (!fin or length > 125)) return error.ProtocolError;
-    if (length > max_payload) return error.MessageTooLarge;
+    // Called for text and continuation frames. The caller owns the storage.
+    pub fn append(self: *TextMessage, buffer: []u8, frame: Frame) !?[]const u8 {
+        if ((frame.opcode == .continuation) != self.fragmented) return error.ProtocolError;
+        if (frame.payload.len > buffer.len - self.used) return error.MessageTooLarge;
+        @memcpy(buffer[self.used..][0..frame.payload.len], frame.payload);
+        self.used += frame.payload.len;
+        self.fragmented = !frame.fin;
+        if (self.fragmented) return null;
 
-    const payload_len: usize = @intCast(length);
-    const mask_len: usize = if (masked) 4 else 0;
-    const payload_start = header_len + mask_len;
-    if (bytes.len < payload_start + payload_len) return null;
-    const payload = bytes[payload_start..][0..payload_len];
-    if (masked) {
-        const mask = bytes[header_len..][0..4];
-        for (payload, 0..) |*byte, i| byte.* ^= mask[i % 4];
+        const message = buffer[0..self.used];
+        self.used = 0;
+        return message;
     }
-    return .{
-        .frame = .{ .fin = fin, .opcode = opcode, .payload = payload },
-        .consumed = payload_start + payload_len,
+};
+
+const Header = struct {
+    fin: bool,
+    opcode: Opcode,
+    masked: bool,
+    length: usize,
+    payload_len: usize,
+};
+
+fn extendedLengthBytes(marker: u8) usize {
+    return switch (marker) {
+        126 => 2,
+        127 => 8,
+        else => 0,
     };
 }
 
-/// Read one complete frame from a socket into `buffer` for the terminal client.
-/// The payload borrows from `buffer`; this call can block for the rest of a frame.
-pub fn readFrame(fd: socket.fd_t, expect_mask: bool, buffer: []u8) !Frame {
-    var header: [2]u8 = undefined;
-    try socket.readExact(fd, &header);
-    if ((header[0] & 0x70) != 0) return error.ProtocolError;
-    const fin = (header[0] & 0x80) != 0;
-    const opcode = header[0] & 0x0f;
-    const masked = (header[1] & 0x80) != 0;
+fn parseHeader(bytes: []const u8, expect_mask: bool, max_payload: usize) !?Header {
+    if (bytes.len < 2) return null;
+    if ((bytes[0] & 0x70) != 0) return error.ProtocolError;
+    const fin = (bytes[0] & 0x80) != 0;
+    const opcode: Opcode = @fromBackingInt(@as(u4, @truncate(bytes[0])));
+    const masked = (bytes[1] & 0x80) != 0;
     if (masked != expect_mask) return error.ProtocolError;
 
-    var length: u64 = header[1] & 0x7f;
-    if (length == 126) {
-        var ext: [2]u8 = undefined;
-        try socket.readExact(fd, &ext);
-        length = (@as(u64, ext[0]) << 8) | ext[1];
+    const marker = bytes[1] & 0x7f;
+    const header_len = 2 + extendedLengthBytes(marker);
+    if (bytes.len < header_len) return null;
+    var length: u64 = marker;
+    if (marker == 126) {
+        length = std.mem.readInt(u16, bytes[2..4], .big);
         if (length < 126) return error.ProtocolError;
-    } else if (length == 127) {
-        var ext: [8]u8 = undefined;
-        try socket.readExact(fd, &ext);
-        if ((ext[0] & 0x80) != 0) return error.ProtocolError;
-        length = 0;
-        for (ext) |byte| length = (length << 8) | byte;
-        if (length < 65536) return error.ProtocolError;
+    } else if (marker == 127) {
+        length = std.mem.readInt(u64, bytes[2..10], .big);
+        if (length < 65536 or length >> 63 != 0) return error.ProtocolError;
     }
-    if (opcode >= 8 and (!fin or length > 125)) return error.ProtocolError;
-    if (length > buffer.len) return error.MessageTooLarge;
+    if (@backingInt(opcode) >= 8 and (!fin or length > 125)) return error.ProtocolError;
+    if (length > max_payload) return error.MessageTooLarge;
+    return .{
+        .fin = fin,
+        .opcode = opcode,
+        .masked = masked,
+        .length = header_len,
+        .payload_len = @intCast(length),
+    };
+}
+
+fn applyMask(payload: []u8, mask: []const u8, offset: usize) void {
+    for (payload, 0..) |*byte, i| byte.* ^= mask[(offset + i) % 4];
+}
+
+/// Parse one frame from buffered bytes. The payload borrows from the input.
+pub fn parseFrame(bytes: []u8, expect_mask: bool, max_payload: usize) !?ParsedFrame {
+    const header = (try parseHeader(bytes, expect_mask, max_payload)) orelse return null;
+    const mask_len: usize = if (header.masked) 4 else 0;
+    const payload_start = header.length + mask_len;
+    if (bytes.len < payload_start or bytes.len - payload_start < header.payload_len) return null;
+
+    const payload = bytes[payload_start..][0..header.payload_len];
+    if (header.masked) applyMask(payload, bytes[header.length..payload_start], 0);
+
+    return .{
+        .frame = .{ .fin = header.fin, .opcode = header.opcode, .payload = payload },
+        .consumed = payload_start + payload.len,
+    };
+}
+
+/// Read one frame for the terminal, waiting for any bytes still missing.
+pub fn readFrame(fd: socket.fd_t, expect_mask: bool, buffer: []u8) !Frame {
+    var bytes: [10]u8 = undefined;
+    try socket.readExact(fd, bytes[0..2]);
+    const header_len = 2 + extendedLengthBytes(bytes[1] & 0x7f);
+    const header = (try parseHeader(bytes[0..2], expect_mask, buffer.len)) orelse header: {
+        try socket.readExact(fd, bytes[2..header_len]);
+        break :header (try parseHeader(bytes[0..header_len], expect_mask, buffer.len)).?;
+    };
 
     var mask: [4]u8 = undefined;
-    if (masked) try socket.readExact(fd, &mask);
-    const payload = buffer[0..@intCast(length)];
+    if (header.masked) try socket.readExact(fd, &mask);
+    const payload = buffer[0..header.payload_len];
     try socket.readExact(fd, payload);
-    if (masked) {
-        for (payload, 0..) |*byte, i| byte.* ^= mask[i % 4];
-    }
-    return .{ .fin = fin, .opcode = opcode, .payload = payload };
+    if (header.masked) applyMask(payload, &mask, 0);
+    return .{ .fin = header.fin, .opcode = header.opcode, .payload = payload };
 }
 
 /// Send a final WebSocket frame, applying a random mask for client frames.
-pub fn sendFrame(fd: socket.fd_t, io: std.Io, opcode: u8, payload: []const u8, masked: bool) !void {
+pub fn sendFrame(fd: socket.fd_t, io: std.Io, opcode: Opcode, payload: []const u8, masked: bool) !void {
     var header: [14]u8 = undefined;
-    header[0] = 0x80 | opcode;
+    header[0] = 0x80 | @as(u8, @backingInt(opcode));
     var length: usize = 2;
     if (payload.len < 126) {
         header[1] = @intCast(payload.len);
     } else if (payload.len <= 65535) {
         header[1] = 126;
-        header[2] = @intCast(payload.len >> 8);
-        header[3] = @intCast(payload.len & 0xff);
+        std.mem.writeInt(u16, header[2..4], @intCast(payload.len), .big);
         length = 4;
     } else {
         header[1] = 127;
-        const n: u64 = @intCast(payload.len);
-        for (0..8) |i| header[2 + i] = @intCast((n >> @intCast((7 - i) * 8)) & 0xff);
+        std.mem.writeInt(u64, header[2..10], @intCast(payload.len), .big);
         length = 10;
     }
     if (masked) {
@@ -126,16 +156,19 @@ pub fn sendFrame(fd: socket.fd_t, io: std.Io, opcode: u8, payload: []const u8, m
     var offset: usize = 0;
     while (offset < payload.len) {
         const count = @min(chunk.len, payload.len - offset);
-        for (0..count) |i| chunk[i] = payload[offset + i] ^ mask[(offset + i) % 4];
-        try socket.writeAll(fd, chunk[0..count]);
+        const part = chunk[0..count];
+        @memcpy(part, payload[offset..][0..count]);
+        applyMask(part, mask, offset);
+        try socket.writeAll(fd, part);
         offset += count;
     }
 }
 
 /// Best-effort send a close frame with the supplied WebSocket status code.
 pub fn sendClose(fd: socket.fd_t, io: std.Io, code: u16, masked: bool) void {
-    const payload = [2]u8{ @intCast(code >> 8), @intCast(code & 0xff) };
-    sendFrame(fd, io, 8, &payload, masked) catch {};
+    var payload: [2]u8 = undefined;
+    std.mem.writeInt(u16, &payload, code, .big);
+    sendFrame(fd, io, .close, &payload, masked) catch {};
 }
 
 test "incremental masked text frame" {
@@ -150,4 +183,13 @@ test "incremental masked text frame" {
 test "reject oversized frame before payload arrives" {
     var bytes = [_]u8{ 0x81, 0xfe, 0x10, 0x00 };
     try std.testing.expectError(error.MessageTooLarge, parseFrame(&bytes, true, 100));
+}
+
+test "64-bit frame length must be complete and use the shortest encoding" {
+    var bytes = [_]u8{ 0x81, 127, 0, 0, 0, 0, 0, 1, 0, 0 };
+    try std.testing.expect((try parseFrame(bytes[0..9], false, 4096)) == null);
+    try std.testing.expectError(error.MessageTooLarge, parseFrame(&bytes, false, 4096));
+    try std.testing.expect((try parseFrame(&bytes, false, 65536)) == null);
+    bytes[7] = 0;
+    try std.testing.expectError(error.ProtocolError, parseFrame(&bytes, false, 65536));
 }

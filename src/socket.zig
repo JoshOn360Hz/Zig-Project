@@ -26,10 +26,15 @@ fn noSigpipe(fd: fd_t) void {
     }
 }
 
-/// Bind a TCP listener to 127.0.0.1 and start accepting connections.
-pub fn listen(port: u16) !fd_t {
+fn openTcp() !fd_t {
     const fd = socket(c.AF.INET, c.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
+    return fd;
+}
+
+/// Bind a TCP listener to 127.0.0.1 and start accepting connections.
+pub fn listen(port: u16) !fd_t {
+    const fd = try openTcp();
     errdefer closeSocket(fd);
     const enabled: c_int = 1;
     _ = c.setsockopt(fd, c.SOL.SOCKET, c.SO.REUSEADDR, &enabled, @sizeOf(c_int));
@@ -50,8 +55,7 @@ pub fn accept(fd: fd_t) !fd_t {
 
 /// Open a TCP connection to the loopback listener at `port`.
 pub fn connect(port: u16) !fd_t {
-    const fd = socket(c.AF.INET, c.SOCK.STREAM, 0);
-    if (fd < 0) return error.SocketFailed;
+    const fd = try openTcp();
     errdefer closeSocket(fd);
     var addr = address(port);
     if (c.connect(fd, @ptrCast(&addr), @sizeOf(c.sockaddr.in)) < 0) return error.ConnectFailed;
@@ -92,9 +96,9 @@ pub fn writeAll(fd: fd_t, bytes: []const u8) !void {
     }
 }
 
-/// Block until at least one descriptor has an event, updating each `revents`.
-pub fn poll(fds: []PollFd) !void {
-    if (c.poll(fds.ptr, @intCast(fds.len), -1) < 0) return error.PollFailed;
+/// Wait for events up to `timeout_ms`. A negative timeout waits indefinitely.
+pub fn poll(fds: []PollFd, timeout_ms: c_int) !void {
+    if (c.poll(fds.ptr, @intCast(fds.len), timeout_ms) < 0) return error.PollFailed;
 }
 
 /// Read available bytes from standard input for the terminal client.

@@ -5,8 +5,10 @@ const ws = @import("websocket");
 
 const page = @embedFile("web/index.html");
 const style = @embedFile("web/style.css");
-const max_clients = 32;
+pub const max_clients = 32;
+const full_room_wait_ms = 2000;
 const max_chat_bytes = 4096;
+const plain_text = "text/plain; charset=utf-8";
 
 const Client = struct {
     fd: socket.fd_t = -1,
@@ -14,8 +16,12 @@ const Client = struct {
     buffer: [http.max_header_bytes]u8 = undefined,
     used: usize = 0,
     message: [max_chat_bytes]u8 = undefined,
-    message_len: usize = 0,
-    fragmented: bool = false,
+    text: ws.TextMessage = .{},
+
+    fn consume(self: *Client, count: usize) void {
+        std.mem.copyForwards(u8, &self.buffer, self.buffer[count..self.used]);
+        self.used -= count;
+    }
 };
 
 /// Release a client socket and mark its slot as available.
@@ -30,12 +36,13 @@ fn closeWith(client: *Client, io: std.Io, code: u16) void {
     disconnect(client);
 }
 
-/// Send a complete HTTP response for a request that will then be closed.
-fn respond(fd: socket.fd_t, status: []const u8, content_type: []const u8, body: []const u8) !void {
+// Return false to tell the caller to close after sending the response.
+fn respondAndClose(fd: socket.fd_t, status: []const u8, content_type: []const u8, body: []const u8) !bool {
     var header_buffer: [512]u8 = undefined;
     const headers = try std.fmt.bufPrint(&header_buffer, "HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", .{ status, content_type, body.len });
     try socket.writeAll(fd, headers);
     try socket.writeAll(fd, body);
+    return false;
 }
 
 /// Allow absent origins and origins from this server's local browser page.
@@ -50,49 +57,43 @@ fn allowedOrigin(headers: []const u8, port: u16) bool {
 
 /// Route a buffered HTTP request, optionally upgrading it to WebSocket.
 /// Return false after a complete response; upgraded connections stay in the poll loop.
-fn processHttp(client: *Client, port: u16) !bool {
+fn processHttp(client: *Client, port: u16, room_full: bool) !bool {
     const end = std.mem.indexOf(u8, client.buffer[0..client.used], "\r\n\r\n") orelse {
         if (client.used == client.buffer.len) {
-            try respond(client.fd, "431 Request Header Fields Too Large", "text/plain; charset=utf-8", "Headers too large\n");
-            return false;
+            return respondAndClose(client.fd, "431 Request Header Fields Too Large", plain_text, "Headers too large\n");
         }
         return true;
     };
+    if (room_full) {
+        // Read the GET headers before closing so unread data cannot reset the response.
+        return respondAndClose(client.fd, "503 Service Unavailable", plain_text, "Chat room is full\n");
+    }
     const header_end = end + 4;
     const headers = client.buffer[0..header_end];
     const request = http.parseRequest(headers) catch {
-        try respond(client.fd, "400 Bad Request", "text/plain; charset=utf-8", "Invalid HTTP request\n");
-        return false;
+        return respondAndClose(client.fd, "400 Bad Request", plain_text, "Invalid HTTP request\n");
     };
-    if (std.mem.eql(u8, request.path, "/") and !request.upgrade) {
-        try respond(client.fd, "200 OK", "text/html; charset=utf-8", page);
-        return false;
+    if (std.mem.eql(u8, request.path, "/") and request.key == null) {
+        return respondAndClose(client.fd, "200 OK", "text/html; charset=utf-8", page);
     }
-    if (std.mem.eql(u8, request.path, "/style.css") and !request.upgrade) {
-        try respond(client.fd, "200 OK", "text/css; charset=utf-8", style);
-        return false;
+    if (std.mem.eql(u8, request.path, "/style.css") and request.key == null) {
+        return respondAndClose(client.fd, "200 OK", "text/css; charset=utf-8", style);
     }
     if (!std.mem.eql(u8, request.path, "/ws")) {
-        try respond(client.fd, "404 Not Found", "text/plain; charset=utf-8", "Not found\n");
-        return false;
+        return respondAndClose(client.fd, "404 Not Found", plain_text, "Not found\n");
     }
-    if (!request.upgrade) {
-        try respond(client.fd, "426 Upgrade Required", "text/plain; charset=utf-8", "Use a WebSocket upgrade request\n");
-        return false;
-    }
+    const key = request.key orelse
+        return respondAndClose(client.fd, "426 Upgrade Required", plain_text, "Use a WebSocket upgrade request\n");
     if (!allowedOrigin(headers, port)) {
-        try respond(client.fd, "403 Forbidden", "text/plain; charset=utf-8", "Origin not allowed\n");
-        return false;
+        return respondAndClose(client.fd, "403 Forbidden", plain_text, "Origin not allowed\n");
     }
 
-    const accept = http.acceptKey(request.key.?);
+    const accept = http.acceptKey(key);
     var response_buffer: [256]u8 = undefined;
     const response = try std.fmt.bufPrint(&response_buffer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{&accept});
     try socket.writeAll(client.fd, response);
     client.upgraded = true;
-    const remaining = client.used - header_end;
-    std.mem.copyForwards(u8, client.buffer[0..remaining], client.buffer[header_end..client.used]);
-    client.used = remaining;
+    client.consume(header_end);
     return true;
 }
 
@@ -111,17 +112,16 @@ fn validMessage(message: []const u8) bool {
 
 /// Relay a chat payload to every upgraded client, including its sender.
 /// Clients whose writes fail are disconnected.
-fn broadcast(clients: *[max_clients]Client, io: std.Io, message: []const u8) void {
+fn broadcast(clients: []Client, io: std.Io, message: []const u8) void {
     for (clients) |*client| {
         if (client.fd < 0 or !client.upgraded) continue;
-        ws.sendFrame(client.fd, io, 1, message, false) catch disconnect(client);
+        ws.sendFrame(client.fd, io, .text, message, false) catch disconnect(client);
     }
 }
 
 /// Consume complete buffered frames, assemble text, and handle control frames.
 /// Incomplete frames remain in the client's buffer for a later read.
-fn processFrames(clients: *[max_clients]Client, index: usize, io: std.Io) void {
-    const client = &clients[index];
+fn processFrames(clients: []Client, client: *Client, io: std.Io) void {
     while (client.used > 0) {
         const parsed = ws.parseFrame(client.buffer[0..client.used], true, max_chat_bytes) catch |err| {
             closeWith(client, io, if (err == error.MessageTooLarge) 1009 else 1002);
@@ -129,128 +129,122 @@ fn processFrames(clients: *[max_clients]Client, index: usize, io: std.Io) void {
         } orelse return;
         const frame = parsed.frame;
         switch (frame.opcode) {
-            0, 1 => {
-                if ((frame.opcode == 0 and !client.fragmented) or (frame.opcode == 1 and client.fragmented)) {
-                    closeWith(client, io, 1002);
+            .continuation, .text => {
+                const message = client.text.append(&client.message, frame) catch |err| {
+                    closeWith(client, io, if (err == error.MessageTooLarge) 1009 else 1002);
                     return;
-                }
-                if (client.message_len + frame.payload.len > client.message.len) {
-                    closeWith(client, io, 1009);
-                    return;
-                }
-                @memcpy(client.message[client.message_len..][0..frame.payload.len], frame.payload);
-                client.message_len += frame.payload.len;
-                client.fragmented = !frame.fin;
-                if (frame.fin) {
-                    const message = client.message[0..client.message_len];
-                    if (!validMessage(message)) {
+                };
+                if (message) |text| {
+                    if (!validMessage(text)) {
                         closeWith(client, io, 1007);
                         return;
                     }
-                    broadcast(clients, io, message);
+                    broadcast(clients, io, text);
                     if (client.fd < 0) return;
-                    client.message_len = 0;
                 }
             },
-            2 => {
+            .binary => {
                 closeWith(client, io, 1003);
                 return;
             },
-            8 => {
+            .close => {
                 if (frame.payload.len == 1) {
                     closeWith(client, io, 1002);
                     return;
                 }
-                ws.sendFrame(client.fd, io, 8, frame.payload, false) catch {};
+                ws.sendFrame(client.fd, io, .close, frame.payload, false) catch {};
                 disconnect(client);
                 return;
             },
-            9 => ws.sendFrame(client.fd, io, 10, frame.payload, false) catch {
+            .ping => ws.sendFrame(client.fd, io, .pong, frame.payload, false) catch {
                 disconnect(client);
                 return;
             },
-            10 => {},
+            .pong => {},
             else => {
                 closeWith(client, io, 1002);
                 return;
             },
         }
-        const remaining = client.used - parsed.consumed;
-        std.mem.copyForwards(u8, client.buffer[0..remaining], client.buffer[parsed.consumed..client.used]);
-        client.used = remaining;
+        client.consume(parsed.consumed);
     }
 }
 
-/// Run the loopback HTTP and WebSocket room for up to `max_clients` peers.
-pub fn serve(port: u16, io: std.Io) !void {
+fn freeSlot(clients: []Client) ?*Client {
+    for (clients) |*client| {
+        if (client.fd < 0) return client;
+    }
+    return null;
+}
+
+fn readClient(clients: []Client, client: *Client, port: u16, room_full: bool, io: std.Io) void {
+    const received = socket.read(client.fd, client.buffer[client.used..]) catch 0;
+    if (received == 0) {
+        disconnect(client);
+        return;
+    }
+
+    client.used += received;
+    if (!client.upgraded and !(processHttp(client, port, room_full) catch false)) {
+        disconnect(client);
+        return;
+    }
+    // A frame can arrive in the same read as the upgrade request.
+    if (client.upgraded) processFrames(clients, client, io);
+}
+
+/// Run the loopback HTTP and WebSocket room with the requested connection limit.
+pub fn serve(port: u16, limit: usize, io: std.Io) !void {
+    if (limit == 0 or limit > max_clients) return error.InvalidConnectionLimit;
     const listener = try socket.listen(port);
     defer socket.closeSocket(listener);
 
-    var clients: [max_clients]Client = undefined;
-    for (&clients) |*client| client.* = .{};
-    defer for (&clients) |*client| disconnect(client);
+    var storage: [max_clients + 1]Client = undefined;
+    const slots = storage[0 .. limit + 1];
+    const clients = slots[0..limit];
+    const overflow = &slots[limit];
+    for (slots) |*client| client.* = .{};
+    defer for (slots) |*client| disconnect(client);
+    var overflow_deadline: i64 = 0;
 
     var banner: [128]u8 = undefined;
     socket.print(try std.fmt.bufPrint(&banner, "Open http://127.0.0.1:{d}/ in two browser tabs to chat.\n", .{port}));
     while (true) {
-        var fds: [max_clients + 1]socket.PollFd = undefined;
-        var slots: [max_clients]usize = undefined;
-        fds[0] = .{ .fd = listener, .events = socket.poll_in, .revents = 0 };
-        var count: usize = 1;
-        for (&clients, 0..) |*client, index| {
-            if (client.fd < 0) continue;
-            fds[count] = .{ .fd = client.fd, .events = socket.poll_in, .revents = 0 };
-            slots[count - 1] = index;
-            count += 1;
+        var timeout: c_int = -1;
+        if (overflow.fd >= 0) {
+            const remaining = overflow_deadline - std.Io.Clock.awake.now(io).toMilliseconds();
+            if (remaining <= 0) {
+                disconnect(overflow);
+            } else {
+                timeout = @intCast(remaining);
+            }
         }
-        try socket.poll(fds[0..count]);
+
+        var poll_storage: [max_clients + 2]socket.PollFd = undefined;
+        const fds = poll_storage[0 .. slots.len + 1];
+        // While the overflow slot reads its request, further connections wait in the backlog.
+        fds[0] = .{ .fd = if (overflow.fd < 0) listener else -1, .events = socket.poll_in, .revents = 0 };
+        for (slots, fds[1..]) |*client, *event| {
+            event.* = .{ .fd = client.fd, .events = socket.poll_in, .revents = 0 };
+        }
+        try socket.poll(fds, timeout);
+
         if ((fds[0].revents & socket.poll_in) != 0) {
             const fd = try socket.accept(listener);
-            var free: ?*Client = null;
-            for (&clients) |*client| {
-                if (client.fd < 0) {
-                    free = client;
-                    break;
-                }
-            }
-            if (free) |client| {
-                client.* = .{ .fd = fd };
-            } else {
-                respond(fd, "503 Service Unavailable", "text/plain; charset=utf-8", "Chat room is full\n") catch {};
-                socket.closeSocket(fd);
+            const slot = freeSlot(clients) orelse overflow;
+            slot.* = .{ .fd = fd };
+            if (slot == overflow) {
+                overflow_deadline = std.Io.Clock.awake.now(io).toMilliseconds() + full_room_wait_ms;
             }
         }
-        for (fds[1..count], 0..) |event, offset| {
-            const client = &clients[slots[offset]];
-            if (client.fd != event.fd) continue;
-            if ((event.revents & socket.poll_in) == 0) {
-                if (event.revents != 0) disconnect(client);
-                continue;
-            }
-            if (client.used == client.buffer.len) {
-                if (client.upgraded) closeWith(client, io, 1009) else {
-                    respond(client.fd, "431 Request Header Fields Too Large", "text/plain; charset=utf-8", "Headers too large\n") catch {};
-                    disconnect(client);
-                }
-                continue;
-            }
-            const received = socket.read(client.fd, client.buffer[client.used..]) catch {
+        for (slots, fds[1..]) |*client, event| {
+            // Broadcasting may already have closed a client in this poll pass.
+            if (event.revents == 0 or client.fd != event.fd) continue;
+            if ((event.revents & socket.poll_in) != 0) {
+                readClient(clients, client, port, client == overflow, io);
+            } else {
                 disconnect(client);
-                continue;
-            };
-            if (received == 0) {
-                disconnect(client);
-                continue;
             }
-            client.used += received;
-            if (!client.upgraded) {
-                const keep = processHttp(client, port) catch false;
-                if (!keep) {
-                    disconnect(client);
-                    continue;
-                }
-            }
-            if (client.upgraded) processFrames(&clients, slots[offset], io);
         }
     }
 }

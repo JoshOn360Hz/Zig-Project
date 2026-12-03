@@ -32,38 +32,28 @@ pub fn build(b: *std.Build) void {
     server.addImport("socket", socket);
     server.addImport("websocket", websocket);
 
-    const exe = b.addExecutable(.{
-        .name = "zig-ws",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
+    const main = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
     });
-    exe.root_module.addImport("http", http);
-    exe.root_module.addImport("socket", socket);
-    exe.root_module.addImport("websocket", websocket);
-    exe.root_module.addImport("server", server);
+    main.addImport("http", http);
+    main.addImport("socket", socket);
+    main.addImport("websocket", websocket);
+    main.addImport("server", server);
+
+    const exe = b.addExecutable(.{ .name = "zig-ws", .root_module = main });
     b.installArtifact(exe);
 
     const run = b.addRunArtifact(exe);
     const run_step = b.step("run", "Run the WebSocket program");
     run_step.dependOn(&run.step);
 
-    const tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    tests.root_module.addImport("http", http);
-    tests.root_module.addImport("socket", socket);
-    tests.root_module.addImport("websocket", websocket);
-    tests.root_module.addImport("server", server);
-    const test_run = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run protocol tests");
-    test_step.dependOn(&test_run.step);
+    for ([_]*std.Build.Module{ http, websocket, server }) |module| {
+        const tests = b.addTest(.{ .root_module = module });
+        const test_run = b.addRunArtifact(tests);
+        test_step.dependOn(&test_run.step);
+    }
 }
