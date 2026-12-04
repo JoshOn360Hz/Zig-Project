@@ -1,10 +1,10 @@
 const std = @import("std");
 
-/// Configure the executable, named modules, and run and test build steps.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // Protocol modules do not execute on their own; they are imported by the server or main module.
     const http = b.addModule("http", .{
         .root_source_file = b.path("src/http.zig"),
         .target = target,

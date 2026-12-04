@@ -10,6 +10,7 @@ const full_room_wait_ms = 2000;
 const max_chat_bytes = 4096;
 const plain_text = "text/plain; charset=utf-8";
 
+/// State owned by one TCP connection while it is in the server poll loop.
 const Client = struct {
     fd: socket.fd_t = -1,
     upgraded: bool = false,
@@ -45,6 +46,10 @@ fn respondAndClose(fd: socket.fd_t, status: []const u8, content_type: []const u8
     return false;
 }
 
+fn isPlainHttpRoute(request: http.Request, path: []const u8) bool {
+    return request.websocket_key == null and std.mem.eql(u8, request.path, path);
+}
+
 /// Allow absent origins and origins from this server's local browser page.
 fn allowedOrigin(headers: []const u8, port: u16) bool {
     const origin = http.headerValue(headers, "Origin") orelse return true;
@@ -73,16 +78,16 @@ fn processHttp(client: *Client, port: u16, room_full: bool) !bool {
     const request = http.parseRequest(headers) catch {
         return respondAndClose(client.fd, "400 Bad Request", plain_text, "Invalid HTTP request\n");
     };
-    if (std.mem.eql(u8, request.path, "/") and request.key == null) {
+    if (isPlainHttpRoute(request, "/")) {
         return respondAndClose(client.fd, "200 OK", "text/html; charset=utf-8", page);
     }
-    if (std.mem.eql(u8, request.path, "/style.css") and request.key == null) {
+    if (isPlainHttpRoute(request, "/style.css")) {
         return respondAndClose(client.fd, "200 OK", "text/css; charset=utf-8", style);
     }
     if (!std.mem.eql(u8, request.path, "/ws")) {
         return respondAndClose(client.fd, "404 Not Found", plain_text, "Not found\n");
     }
-    const key = request.key orelse
+    const key = request.websocket_key orelse
         return respondAndClose(client.fd, "426 Upgrade Required", plain_text, "Use a WebSocket upgrade request\n");
     if (!allowedOrigin(headers, port)) {
         return respondAndClose(client.fd, "403 Forbidden", plain_text, "Origin not allowed\n");

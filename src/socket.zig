@@ -10,11 +10,13 @@ pub const fd_t = c_int;
 pub const PollFd = c.pollfd;
 pub const poll_in = c.POLL.IN;
 
+const loopback_ipv4 = 0x7f000001;
+
 /// Build a loopback IPv4 address with the port in network byte order.
 fn address(port: u16) c.sockaddr.in {
     return .{
         .port = std.mem.nativeToBig(u16, port),
-        .addr = std.mem.nativeToBig(u32, 0x7f000001),
+        .addr = std.mem.nativeToBig(u32, loopback_ipv4),
     };
 }
 

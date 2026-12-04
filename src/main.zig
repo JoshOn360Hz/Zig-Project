@@ -4,9 +4,45 @@ const socket = @import("socket");
 const ws = @import("websocket");
 const server = @import("server");
 
+const default_port = 9001;
+
 /// Print the supported commands and the default connection settings.
 fn usage() void {
     socket.print("Usage: zig-ws serve [port] [max-connections] | connect [port]\nDefault port: 9001. Type a line and press Enter to send; /quit closes the chat.\n");
+}
+
+fn parsePort(port_text: ?[]const u8) !u16 {
+    const port = if (port_text) |text| std.fmt.parseInt(u16, text, 10) catch 0 else default_port;
+    if (port == 0) return error.InvalidPort;
+    return port;
+}
+
+fn parseConnectionLimit(limit_text: ?[]const u8) !usize {
+    const limit = if (limit_text) |text|
+        std.fmt.parseInt(usize, text, 10) catch 0
+    else
+        server.max_clients;
+
+    if (limit == 0 or limit > server.max_clients) {
+        socket.print("Maximum connections must be an integer from 1 to 32.\n");
+        return error.InvalidConnectionLimit;
+    }
+    return limit;
+}
+
+fn validateUpgradeResponse(response: []const u8, key: []const u8) !void {
+    if (!std.mem.startsWith(u8, response, "HTTP/1.1 101 Switching Protocols\r\n")) {
+        return error.UpgradeRejected;
+    }
+
+    const actual = http.headerValue(response, "Sec-WebSocket-Accept") orelse
+        return error.UpgradeRejected;
+    const expected = http.acceptKey(key);
+    if (!std.mem.eql(u8, actual, &expected)) return error.BadHandshake;
+
+    const upgrade = http.headerValue(response, "Upgrade") orelse
+        return error.BadHandshake;
+    if (!std.ascii.eqlIgnoreCase(upgrade, "websocket")) return error.BadHandshake;
 }
 
 /// Read an HTTP response header block into `buffer`, stopping at its terminator.
@@ -33,12 +69,7 @@ fn connect(port: u16, io: std.Io) !void {
     try socket.writeAll(fd, request);
     var header_buffer: [http.max_header_bytes]u8 = undefined;
     const response = try readHeaders(fd, &header_buffer);
-    if (!std.mem.startsWith(u8, response, "HTTP/1.1 101 Switching Protocols\r\n")) return error.UpgradeRejected;
-    const actual = http.headerValue(response, "Sec-WebSocket-Accept") orelse return error.UpgradeRejected;
-    const expected = http.acceptKey(&key);
-    if (!std.mem.eql(u8, actual, &expected)) return error.BadHandshake;
-    const upgrade = http.headerValue(response, "Upgrade") orelse return error.BadHandshake;
-    if (!std.ascii.eqlIgnoreCase(upgrade, "websocket")) return error.BadHandshake;
+    try validateUpgradeResponse(response, &key);
     socket.print("Connected. Type messages; /quit exits.\n");
     try chat(fd, io);
 }
@@ -168,14 +199,9 @@ pub fn main(init: std.process.Init) !void {
         usage();
         return error.BadArguments;
     }
-    const port: u16 = if (port_text) |value| try std.fmt.parseInt(u16, value, 10) else 9001;
-    if (port == 0) return error.InvalidPort;
+    const port = try parsePort(port_text);
     if (serving) {
-        const limit = if (limit_text) |value| std.fmt.parseInt(usize, value, 10) catch 0 else server.max_clients;
-        if (limit == 0 or limit > server.max_clients) {
-            socket.print("Maximum connections must be an integer from 1 to 32.\n");
-            return error.InvalidConnectionLimit;
-        }
+        const limit = try parseConnectionLimit(limit_text);
         return server.serve(port, limit, init.io);
     }
     if (std.mem.eql(u8, command, "connect")) return connect(port, init.io);

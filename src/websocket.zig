@@ -24,6 +24,7 @@ pub const ParsedFrame = struct {
     consumed: usize,
 };
 
+/// Reassembles potentially fragmented text frames in caller-owned storage.
 pub const TextMessage = struct {
     used: usize = 0,
     fragmented: bool = false,
@@ -59,6 +60,7 @@ fn extendedLengthBytes(marker: u8) usize {
     };
 }
 
+/// Read only fields that describe a frame; payload bytes are parsed separately.
 fn parseHeader(bytes: []const u8, expect_mask: bool, max_payload: usize) !?Header {
     if (bytes.len < 2) return null;
     if ((bytes[0] & 0x70) != 0) return error.ProtocolError;
