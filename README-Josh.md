@@ -141,4 +141,4 @@ zig build
 
 The Zig tests in `src/http.zig` check the documented handshake accept value, mixed-case upgrade tokens, and a rejected malformed upgrade. For the HTTP routes, I expect `curl -i http://127.0.0.1:9001/` to return `200` with HTML and a plain `curl -i http://127.0.0.1:9001/ws` to return `426`.
 
-I then open the page in two tabs, use different names, send in both directions, and check that both tabs receive both messages. I check Enter versus Shift + Enter, the small-screen layout, clipboard feedback, and the Reconnecting state after restarting the server. These browser checks are manual; `zig build test` does not launch a browser. The exact wire rules are in [protocol details](docs/protocol.md), and the [backend README](README-backend.md) follows the connection after the upgrade.
+I then open the page in two tabs, use different names, send in both directions, and check that both tabs receive both messages. I check Enter versus Shift + Enter, the small-screen layout, clipboard feedback, and the Reconnecting state after restarting the server. These browser checks are manual; `zig build test` does not launch a browser.
