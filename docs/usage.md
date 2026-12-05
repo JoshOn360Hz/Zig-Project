@@ -1,6 +1,6 @@
 # Usage and troubleshooting
 
-Start with the [README](../README.md) for the shortest browser walkthrough.
+The [README](../README.md) has the quick-start instructions. This page documents the commands, routes, limits, and common errors.
 
 ## Commands
 
@@ -9,14 +9,14 @@ zig-ws serve [port]
 zig-ws connect [port]
 ```
 
-The default port is `9001`; valid ports are `1` through `65535`. `serve` starts the HTTP and WebSocket server on `127.0.0.1`. `connect` joins it as a terminal client. Both commands must use the same port.
+The default port is `9001`; valid ports are `1` through `65535`. `serve` starts the HTTP and WebSocket server on `127.0.0.1`, and `connect` joins the room from a terminal. Use the same port for both commands.
 
 ```sh
 zig build
 ./zig-out/bin/zig-ws serve 9001
 ```
 
-Open `http://127.0.0.1:9001/` in a browser. A second tab or window on the same computer can join the room. The name field is at the left of the top bar; connection status and Copy link are at the right. Copy link copies this local page address for another tab or window on the same computer. Each tab has an editable display name; the last saved name is stored in the browser and may appear in new tabs. Type a message and press Enter; Shift + Enter inserts a new line. The sender sees their message after the server relays it back. The page reconnects after a dropped connection.
+Open `http://127.0.0.1:9001/` in a browser. Open the same URL in another tab on this computer to add another client. Each tab has an editable display name stored in browser `localStorage`. Enter sends a message; Shift + Enter inserts a newline. The sender sees the message after the server broadcasts it back. The page reconnects if the WebSocket closes.
 
 The server stores no messages. Refreshing the page clears that tab's visible messages; stopping the server ends the room. Stop the server with Ctrl-C.
 
@@ -28,7 +28,7 @@ With `serve` running, another terminal can join:
 ./zig-out/bin/zig-ws connect 9001
 ```
 
-Each line is sent under the name `Terminal`. Received messages print as `Name: message`. Type `/quit` alone on a line to disconnect. The terminal client accepts lines up to 4,000 bytes; it remains connected for incoming messages if stdin reaches EOF.
+Each input line is sent with the name `Terminal`; received messages print as `Name: message`. Enter `/quit` on its own line to disconnect. Input lines are limited to 4,000 bytes. If stdin reaches EOF, the client stops reading input but remains connected to receive messages.
 
 ## HTTP routes
 
@@ -40,7 +40,7 @@ Each line is sent under the name `Terminal`. Received messages print as `Name: m
 | Plain `GET /ws` | `426 Upgrade Required`. |
 | Other exact path | `404 Not Found`. |
 
-You can inspect the page response with `curl -i http://127.0.0.1:9001/`. The WebSocket route needs a WebSocket client; a plain `curl` request does not join the room. The route parser does not strip query strings or trailing slashes.
+Inspect the page response with `curl -i http://127.0.0.1:9001/`. Joining `/ws` requires a WebSocket handshake; a plain `curl` request does not upgrade the connection. Routing uses exact paths, so query strings and trailing slashes are not removed.
 
 ## Common problems
 
@@ -66,4 +66,4 @@ You can inspect the page response with `curl -i http://127.0.0.1:9001/`. The Web
 
 See [protocol details](protocol.md) for the handshake and frame rules.
 
-For a friendly explanation of how the pieces work together and why they were built this way, read [How it works](how-it-works.md).
+For the request, frame, and broadcast flow, see [How it works](how-it-works.md).

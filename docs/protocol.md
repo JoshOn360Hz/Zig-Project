@@ -1,10 +1,10 @@
 # HTTP and WebSocket protocol
 
-This page explains the bytes and checks used by the implementation. It is a guide to **this code's behavior**, including places where it implements only a subset of HTTP and WebSocket.
+This guide documents the HTTP and WebSocket bytes handled by the implementation, including protocol checks and unsupported features.
 
 ## One TCP connection, two phases
 
-A WebSocket connection begins as a TCP connection carrying HTTP/1.1. The client sends a `GET /ws` request with upgrade headers. The server replies with status `101 Switching Protocols`. From the byte immediately after the response's final `\r\n\r\n`, both sides exchange WebSocket frames instead of HTTP messages.
+A WebSocket connection begins as a TCP connection carrying HTTP/1.1. The client sends `GET /ws` with upgrade headers; the server responds with `101 Switching Protocols`. After the response's final `\r\n\r\n`, the same connection carries WebSocket frames in both directions.
 
 There is no second TCP connection for the WebSocket phase. The server keeps the upgraded socket in its poll loop; the optional terminal client passes its socket to `chat`.
 
@@ -12,7 +12,7 @@ There is no second TCP connection for the WebSocket phase. The server keeps the 
 
 The server buffers incoming bytes until it sees the exact four-byte sequence `\r\n\r\n`. The 8,192-byte limit includes this terminator. It does not read or parse an HTTP body. If bytes of the first WebSocket frame arrive with the upgrade request, the server keeps them for frame parsing. The optional terminal client uses `readHeaders`, which reads one byte at a time through the response terminator.
 
-The request parser requires a request line with exactly three space-separated fields:
+The request parser requires exactly three space-separated fields in the request line:
 
 ```text
 GET <path> HTTP/1.1
@@ -20,7 +20,7 @@ GET <path> HTTP/1.1
 
 The method and version must match exactly. The path must begin with `/`. Header names are compared without regard to ASCII case. For a header value, surrounding spaces and tabs are trimmed. The parser uses the **first** matching header if a name appears more than once. `Connection` and `Upgrade` values are split on commas and checked for the required tokens without regard to ASCII case.
 
-The parser is intentionally small: it does not validate every HTTP/1.1 rule, require `Host`, combine duplicate fields, decode chunked bodies, or support other methods. Malformed unrelated header lines without a colon are skipped by header lookup.
+The parser implements only the checks this server needs. It does not validate every HTTP/1.1 rule, require `Host`, combine duplicate fields, decode chunked bodies, or support methods other than `GET`. Header lookup skips lines without a colon.
 
 ## Routes and HTTP responses
 
@@ -76,7 +76,7 @@ accept = Base64(SHA1(key_text + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 
 For the common test key `dGhlIHNhbXBsZSBub25jZQ==`, the expected result is `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`. A unit test checks this exact result.
 
-The included client checks the exact expected `101` status line, compares the returned accept value with the value it calculated, and checks that `Upgrade` equals `websocket` without regard to case. It does not check every possible response header, such as `Connection`, and it does not negotiate extensions or subprotocols.
+The included terminal client checks the exact `101` status line, compares `Sec-WebSocket-Accept` with its calculated value, and verifies that `Upgrade` is `websocket` (case-insensitive). It does not verify every response header, such as `Connection`, and does not negotiate extensions or subprotocols.
 
 Browsers supply an `Origin` header. The server accepts `http://127.0.0.1:<port>` or `http://localhost:<port>` for the listening port and rejects other origins. The included terminal client sends no `Origin` header.
 
@@ -154,7 +154,7 @@ On a ping, the receiver sends a pong containing exactly the received payload. Th
 
 `/quit` in the terminal client sends a close frame containing the two-byte status code `1000`. Closing a browser tab also closes its WebSocket. A received close frame is answered with a close frame carrying the same payload, then that connection ends. A one-byte close payload is rejected as malformed. The current implementation does not otherwise validate close status codes or reason text.
 
-For errors, the chat loop uses these close codes when it can write a frame:
+When rejecting a frame or message, the server and terminal client use these close codes when they can write a close frame:
 
 | Code | Sent for |
 | ---: | --- |
@@ -163,8 +163,8 @@ For errors, the chat loop uses these close codes when it can write a frame:
 | `1007` | A completed text message with invalid UTF-8 or invalid chat payload. |
 | `1009` | A frame or reassembled message above the size limit. |
 
-A socket that disappears before a complete frame is removed from the server's client list. The terminal client reports an `EndOfStream` error if it is waiting inside `readFrame`.
+A socket that closes before a frame is complete is removed from the server's client list. If the terminal client is blocked in `readFrame`, it reports `EndOfStream`.
 
 ## Protocol boundaries
 
-This code implements the parts needed for local text chat. It does not support WebSocket extensions, compression, subprotocols, binary messages, a generic URL client, arbitrary HTTP methods, or a complete HTTP/1.1 parser. Origin checking applies to browser upgrades that supply an `Origin` header; it is not user authentication. For operational consequences, see [scope and limits](usage.md#scope-and-limits).
+The implementation supports the HTTP routes and WebSocket features required for local text chat. It does not implement extensions, compression, subprotocols, binary chat, arbitrary HTTP methods, or a complete HTTP/1.1 parser. Origin checking applies to browser upgrades that include an `Origin` header; it is not authentication. See [scope and limits](usage.md#scope-and-limits) for the operational impact.

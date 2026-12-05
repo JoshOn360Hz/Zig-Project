@@ -1,17 +1,14 @@
 # Build, tests, and development
 
-The [README](../README.md) has the shortest path to the browser chat. [How it works](how-it-works.md) explains the system and its design choices, the [architecture guide](architecture.md) describes the code, and [protocol details](protocol.md) cover the wire format.
+The [README](../README.md) covers setup and basic usage. [How it works](how-it-works.md) traces a message through the app, [architecture](architecture.md) describes the module and event-loop structure, and [protocol details](protocol.md) document the HTTP and WebSocket formats.
 
-## Toolchain and build
-
-This project was built and tested with Zig `0.17.0-dev.2329+1b7a78122`. Its build and I/O APIs may differ from other Zig releases.
 
 ```sh
 zig version
 zig build
 ```
 
-The executable is `zig-out/bin/zig-ws`. `build.zig` registers `http`, `socket`, `websocket`, and `server` as named modules. `websocket` imports `socket`; `server` imports the three lower-level modules; `main.zig` imports the modules needed by the executable and tests. The socket code uses C ABI calls, so the build links libc. `src/web/index.html` and `src/web/style.css` are embedded by Zig's `@embedFile`, meaning page changes need a rebuild.
+The executable is written to `zig-out/bin/zig-ws`. `build.zig` registers `http`, `socket`, `websocket`, and `server` as named modules. `websocket` imports `socket`; `server` imports `http`, `socket`, and `websocket`; `main.zig` imports these modules for the executable. The socket layer calls libc through the C ABI, so the relevant modules link libc. `src/web/index.html` and `src/web/style.css` are embedded with `@embedFile`; rebuild after changing either asset.
 
 Run `./zig-out/bin/zig-ws serve` and open `http://127.0.0.1:9001/`. You can also pass arguments through the build step with `zig build run -- serve 9001`.
 
@@ -23,7 +20,7 @@ zig build test
 zig build
 ```
 
-The Zig tests cover the RFC 6455 accept key, upgrade parsing, incremental masked frames, early rejection of oversized frames, and chat payload validation. They do not launch a browser or a server process.
+The tests cover the RFC 6455 accept key, HTTP upgrade parsing, incremental masked-frame parsing, early rejection of oversized frames, and chat-payload validation. They do not launch a browser or start a server process, so use the manual check below to verify the end-to-end path.
 
 ## Manual end-to-end check
 
@@ -37,8 +34,8 @@ The Zig tests cover the RFC 6455 accept key, upgrade parsing, incremental masked
 
 ## Implementation considerations
 
-The server uses fixed buffers and a poll loop. Incoming data is processed incrementally so a client that sends only part of an HTTP request or WebSocket frame does not block reads from other clients. Writes are synchronous; a client that stops reading can still delay broadcasts. There are no read or idle timeouts.
+The server uses fixed-size buffers and a `poll` loop. `readClient` appends available data to a per-client buffer; incomplete HTTP headers and WebSocket frames remain there until another read. This lets the loop continue processing other ready sockets. Writes are synchronous, however, so a client that stops reading can delay broadcasts. The server has no read or idle timeouts.
 
-The server limits each incoming frame and assembled chat payload to 4,096 bytes. The browser additionally limits message text to 4,000 bytes. If those limits change, review both `src/server.zig` and `src/web/index.html`, plus stack usage for the 32-client array. The optional terminal client keeps its larger 65,536-byte incoming frame buffer but sends lines capped at 4,000 bytes.
+The server limits each incoming frame and reassembled chat payload to 4,096 bytes; the browser separately limits message text to 4,000 bytes. If these limits change, update both `src/server.zig` and `src/web/index.html`, and check stack use for the client array. The terminal client uses a 65,536-byte buffer for incoming frames but caps outgoing lines at 4,000 bytes.
 
 The socket wrappers return broad errors such as `ReadFailed` and `BindFailed` rather than operating-system error numbers. Networking was exercised on macOS in this workspace; Linux should be built and exercised separately before treating it as verified.

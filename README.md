@@ -2,20 +2,20 @@ Josh Mansfield & Ethan Clay
 
 # Zig WebSocket Chat
 
-A local browser chat app with a Zig HTTP and WebSocket server. Open the page in two browser tabs and messages are relayed to everyone in the room. The server, HTTP parser, socket helpers, and WebSocket framing are written in Zig; the page uses plain HTML, CSS, and JavaScript.
+This is a small browser chat app which uses Zig, HTML and a TCP server. 
 
-New to the project? [How it works](docs/how-it-works.md) follows one message through the whole system and explains the main design choices.
+[How it works](docs/how-it-works.md) shows the flow of data between the client and server.
 
 ## Run it
 
-Use Zig `0.17.0-dev.2329+1b7a78122` (the version tested here). From this directory:
+Use Zig `0.17.0-dev.2329+1b7a78122` (the version tested on). From root run:
 
 ```sh
 zig build
 ./zig-out/bin/zig-ws serve
 ```
 
-Open [http://127.0.0.1:9001/](http://127.0.0.1:9001/) in two tabs. Set a display name in each tab, type a message, and press Enter. Use Shift + Enter for a new line. Copy link gives you the address for another tab on this computer. The browser reconnects if the server restarts; messages are not stored.
+Open [http://127.0.0.1:9001/](http://127.0.0.1:9001/) in two tabs. Choose a display name in each, type a message, and press Enter. Use Shift + Enter for a new line. Copy link gives you an address you can open in another tab on this computer. The browser reconnects if the server restarts, but messages are not saved.
 
 To use another port, pass it to `serve` and open the matching URL:
 
@@ -23,7 +23,7 @@ To use another port, pass it to `serve` and open the matching URL:
 ./zig-out/bin/zig-ws serve 9123
 ```
 
-Then open `http://127.0.0.1:9123/`. The server binds to this computer's loopback address, so the URL will not work from another computer. Stop the server with Ctrl-C.
+Then open `http://127.0.0.1:9123/`. Stop the server with Ctrl-C.
 
 ## Optional terminal client
 
@@ -39,8 +39,8 @@ It sends messages as **Terminal**. Type `/quit` to disconnect. If the server use
 
 | Part | Behavior |
 | --- | --- |
-| `GET /` | Serves the chat page embedded in the Zig executable. |
-| `GET /style.css` | Serves the embedded page styles. |
+| `GET /` | Serves the chat page embedded in the executable. |
+| `GET /style.css` | Serves the page styles. |
 | `GET /ws` | Upgrades to WebSocket after validating the handshake and browser origin. |
 | Room | Relays each text message to all connected clients, including the sender. |
 | WebSocket frames | Handles masked browser frames, fragmentation, ping/pong, and close. |
